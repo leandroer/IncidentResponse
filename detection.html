@@ -27,18 +27,52 @@
         </tbody></table></div><div class="warning-box"><strong>Telemetry health is a detection:</strong> alert on disabled audit sources, ingestion delay, parser failure, unexpected volume changes, sensor loss, retention changes, and time synchronization drift.</div></div>
 
         <div class="content-section operational-section" id="lifecycle"><span class="resource-tag">03 / LIFECYCLE</span><h2>Run detections as versioned engineering assets</h2><div class="workflow" aria-label="Detection engineering lifecycle"><div class="workflow-step"><strong>Hypothesis</strong><span>Adversary behavior and responder decision.</span></div><div class="workflow-step"><strong>Data contract</strong><span>Sources, fields, owner, latency, and retention.</span></div><div class="workflow-step"><strong>Analytic</strong><span>Logic, ATT&amp;CK mapping, exclusions, and enrichment.</span></div><div class="workflow-step"><strong>Test</strong><span>Positive, negative, boundary, and performance cases.</span></div><div class="workflow-step"><strong>Deploy</strong><span>Peer review, version, monitoring, and rollback.</span></div><div class="workflow-step"><strong>Measure</strong><span>Precision, coverage, response outcome, and drift.</span></div></div>
-        <h3>Minimum detection record</h3><ul><li>Objective and expected responder decision</li><li>ATT&amp;CK technique and relevant data components</li><li>Query/rule owner, version, review date, and repository location</li><li>Required fields, normalization assumptions, latency, and retention</li><li>Known false positives, exclusions, and abuse cases</li><li>Test procedure, expected result, severity logic, and runbook link</li><li>Rollback, suppression, health monitoring, and expiration criteria</li></ul></div>
+        <h3>Minimum detection record</h3><ul><li>Objective and expected responder decision</li><li>ATT&amp;CK technique, Detection Strategy and analytic IDs where applicable, and the data components your implementation actually uses</li><li>Query/rule owner, version, review date, and repository location</li><li>Required fields, normalization assumptions, latency, and retention</li><li>Known false positives, exclusions, and abuse cases</li><li>Test procedure, expected result, severity logic, and runbook link</li><li>Rollback, suppression, health monitoring, and expiration criteria</li></ul></div>
 
-        <div class="content-section operational-section" id="example"><span class="resource-tag">04 / WORKED EXAMPLE</span><h2>Example: shadow-copy deletion behavior</h2><p>This Microsoft Defender XDR advanced-hunting example looks for common recovery-inhibition commands. It is a starting hypothesis, not a production-ready detection. Validate fields, legitimate administrative tooling, and execution context in your environment.</p><pre class="code-example"><code>DeviceProcessEvents
-| where Timestamp &gt; ago(1h)
+        <div class="content-section operational-section" id="example"><span class="resource-tag">04 / WORKED EXAMPLE</span>
+            <h2>Example: attempted Windows recovery inhibition</h2>
+            <p><strong>Responder decision:</strong> Is this expected backup maintenance, an unexplained attempt, or part of active destructive activity? A process match proves that a process started with matching arguments. It does not prove that a shadow copy or backup catalog was removed.</p>
+            <p><strong>ATT&amp;CK mapping:</strong> <a href="https://attack.mitre.org/techniques/T1490/">T1490 — Inhibit System Recovery</a> → <a href="https://attack.mitre.org/detectionstrategies/DET0329/#AN0933">DET0329 / AN0933 — Windows process-chain analytic</a> → <a href="https://attack.mitre.org/datacomponents/DC0032/">DC0032 — Process Creation</a>. This hunt implements one process signal from the broader analytic, not the full strategy or coverage for other platforms.</p>
+            <h3>Telemetry contract</h3>
+            <ul>
+                <li><strong>Required for matching:</strong> Fresh Windows process-creation events from onboarded Defender for Endpoint devices; event time, device ID, image name, and non-empty command line. Verify <code>ProcessCreated</code> and field availability in the Defender portal schema.</li>
+                <li><strong>Required for triage:</strong> Device name and report ID to locate the event, account and available process lineage, asset criticality, backup-job and change records. Use process identifiers where available rather than joining only on file name.</li>
+                <li><strong>Required to confirm impact:</strong> Backup-platform or Windows backup records and a read-only check of current recovery-point state, as authorized. Missing evidence means impact is unknown, not absent.</li>
+            </ul>
+            <h3>Defender XDR hunting query</h3>
+            <p>Start with a one-hour UTC lookback and confirm the fields against the <a href="https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceprocessevents-table">DeviceProcessEvents schema</a>. This is an illustrative hunt, not a production rule. Validate it on representative records in your tenant before alerting or automating any response.</p>
+            <pre class="code-example"><code>DeviceProcessEvents
+| where Timestamp &gt;= ago(1h)
+| where ActionType == "ProcessCreated"
 | where FileName in~ ("vssadmin.exe", "wbadmin.exe", "wmic.exe")
-| where ProcessCommandLine has_any
-    ("delete shadows", "delete catalog", "shadowcopy delete")
-| project Timestamp, DeviceName, AccountName,
-          InitiatingProcessFileName, FileName, ProcessCommandLine,
-          InitiatingProcessSHA256
+| where isnotempty(ProcessCommandLine)
+| extend CommandLine = tolower(ProcessCommandLine)
+| where (FileName =~ "vssadmin.exe" and CommandLine matches regex @"\bdelete\s+shadows\b")
+    or (FileName =~ "wbadmin.exe" and CommandLine matches regex @"\bdelete\s+catalog\b")
+    or (FileName =~ "wmic.exe" and CommandLine matches regex @"\bshadowcopy\s+delete\b")
+| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, FileName,
+          ProcessCommandLine, ProcessUniqueId, InitiatingProcessUniqueId,
+          InitiatingProcessFileName
 | order by Timestamp asc</code></pre>
-        <div class="two-column"><div class="engineering-card"><h3>Required context</h3><ul><li>Asset role and criticality</li><li>Initiating process and signer</li><li>User privilege and logon context</li><li>Change window or backup activity</li><li>Related credential access, discovery, and lateral movement</li></ul></div><div class="engineering-card"><h3>Validation tests</h3><ul><li>Approved backup administration</li><li>Benign command variants and case changes</li><li>Encoded or indirect execution</li><li>Missing command-line telemetry</li><li>Query cost and expected event volume</li></ul></div></div></div>
+            <p>Coverage is limited to the named utilities and argument patterns. It does not cover every Windows execution path, direct API activity, or cloud backup operations. Track missing command line and sensor telemetry separately; a zero-result hunt does not prove that recovery capabilities are intact.</p>
+            <h3>Validate before promoting</h3>
+            <p>Replay sanitized historical events or synthetic records. Do not run destructive backup operations to validate this query.</p>
+            <div class="table-scroll" tabindex="0" aria-label="Worked example validation cases, horizontally scrollable"><table><caption>Validation cases and expected outcomes</caption>
+            <thead><tr><th scope="col">Case</th><th scope="col">Expected result</th></tr></thead>
+            <tbody>
+                <tr><td>Matching image and argument pair, including case and extra whitespace</td><td>One candidate per matching process event. Preserve the source event and correlate the outcome separately.</td></tr>
+                <tr><td>Read-only backup operation or argument pair on an unrelated image</td><td>No match. Review unexpected hits before enabling alerts.</td></tr>
+                <tr><td>Matching event during documented maintenance</td><td>Still matches. Triage against the change record and expected device, identity, initiator and time before classifying it as benign.</td></tr>
+                <tr><td>Missing command line, sensor outage, or event delayed beyond the lookback</td><td>Record a visibility gap. Test telemetry health and size the lookback against measured ingestion delay before scheduling the hunt.</td></tr>
+            </tbody></table></div>
+            <h3>When the hunt matches</h3>
+            <ol>
+                <li><strong>Preserve the event.</strong> Record the UTC time, device, account, command line, parent process, and event identifiers in the restricted case record.</li>
+                <li><strong>Check the change and the effect independently.</strong> Compare with the backup job and approved change window. Review backup or target-side records to determine whether recovery points changed; pivot on the same identity and parent process to look for scope and related destructive activity.</li>
+                <li><strong>Make the response decision.</strong> Close as expected maintenance only when the evidence matches. Investigate an unexplained or unconfirmed attempt. If it coincides with confirmed recovery loss, encryption, or broader active impact, escalate through the <a href="playbooks.html#ransomware">ransomware playbook</a> and obtain the required containment authority.</li>
+            </ol>
+            <p>Worked example technically reviewed: <time datetime="2026-12-16">December 16, 2026</time>. Tenant execution and performance have not been verified.</p>
+        </div>
 
         <div class="content-section operational-section" id="triage"><span class="resource-tag">05 / TRIAGE</span><h2>Move from alert to incident hypothesis</h2><ol><li><strong>Validate the source:</strong> confirm telemetry freshness, parser behavior, event identity, and sensor health.</li><li><strong>Establish context:</strong> asset, identity, privilege, business service, expected behavior, and recent change.</li><li><strong>Correlate behavior:</strong> search identity, endpoint, network, cloud, SaaS, and threat-intelligence evidence.</li><li><strong>State the hypothesis:</strong> known facts, assumptions, confidence, alternative explanations, and missing evidence.</li><li><strong>Choose the action:</strong> dismiss, monitor, investigate, escalate, or contain—with an owner and validation step.</li></ol><div class="info-box"><strong>Impossible travel:</strong> treat it as a risk signal. VPN egress, mobile routing, shared infrastructure, and token reuse can produce misleading location changes. Correlate device, authentication method, session, user agent, ASN, activity, and identity history.</div></div>
 
