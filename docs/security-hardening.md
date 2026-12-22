@@ -89,6 +89,26 @@ checks the exact approved draft digest and deployed-source verification evidence
 
 ## External link monitoring
 
+### DNS rebinding / SSRF remediation — verified 22 December 2026
+
+Status: **Remediated — Verified**. Review of commit `83e3457` confirmed that
+DNS answers are validated before connecting to the exact numeric socket address,
+with the original hostname retained for TLS and HTTP. Scheduled CI run
+[50906285807](https://github.com/leandroer/IncidentResponse/actions/runs/50906285807)
+passed both structural regression tests and external link checks.
+
+Runtime verification accepted a valid certificate for `lrinfosec.com` and
+rejected expired, hostname-mismatched, and self-signed test certificates. A
+controlled resolver returned a public address on the first resolution and a
+loopback address on any subsequent resolution; the actual TLS connection used
+only the approved first address. A live HTTPS redirect to a test hostname whose
+DNS answer was substituted with loopback, link-local, or private IPv4 was
+rejected before a connection to that address. HTTP downgrade was also rejected.
+
+The scheduled/manual link-check job has a 15-minute execution budget. Independent
+network-layer egress enforcement remains a separate defense-in-depth measure.
+Reopen the SSRF finding if a regression or bypass is demonstrated.
+
 External references use HTTPS-only, credential-free, public-address checks and
 bounded redirects, retries, and HEAD-to-GET fallback. Confirmed HTTP 404/410 and
 persistent server errors are reported as broken. Authentication/bot protection,
